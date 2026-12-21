@@ -666,7 +666,7 @@ import { computeTransits, computeFastTransits, computeReturnPeriods,
          computeNatalEvents, natEvWindow, NAT_EV_TOGGLE, computeSkyBackground,
          transitOrbFactor, computeTransitIngresses, computeProgressedLife,
          computeDirectionLife } from './js/timeline-calc.js?v=13';
-import { STRINGS } from './js/strings.js?v=26';
+import { STRINGS } from './js/strings.js?v=27';
 import { defineSettings, getSetting, setSetting, initSettingsUI, initSettingsSync,
          syncSettingsFromUser, openSettingsModal, closeSettingsModal,
          refreshSettingsModal } from './js/settings.js?v=3';
@@ -674,6 +674,7 @@ import { initCommands, defineCommands, listCommands, runCommand,
          commandSchemas } from './js/commands.js?v=1';
 import { AI_PROVIDERS, askModel, aiConfigured, getAiKey, setAiKey, listModels,
          getAiProvider, setAiProvider, getAiModel, setAiModel } from './js/ai.js?v=4';
+import { initInk, setInkEnabled } from './js/ink.js?v=1';
 import { HOUSE_SYSTEMS, MAJOR_ASPECTS, PLANETS, SIGNS, SIGN_NAMES, ROMAN, ANGULAR, COLORS, SIGN_ELEM_COLORS, ANGULAR_COLORS, ASPECTS, getNatalOrb, SIGN_RULERS, getHouseRulerPlanets, CHART, W, H, CX, CY, VB_CROP, VIEWBOX, R_RING, RING_W, R_ZOD_OUT, R_ZOD_IN, R_INNER, R_PLANET, R_LABEL, R_BW_INNER, R_DIVIDER, R_T_PLANET, R_N_PLANET, SLOW_IDS, FAST_IDS, TL_ANGLE_ID, FORTUNE_ID, SPIRIT_ID, LOT_IDS, getTransitOrb, T_ASPECTS, D_ASPECTS, TL } from './js/constants.js?v=8';
 
 // ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -1288,7 +1289,34 @@ defineSettings([
     lsKey: 'labRpSideTabs', lsKind: 'bool01',
     labelKey: 'labRpSideTabs', descKey: 'labRpSideTabsDesc',
     onChange: v => document.body.classList.toggle('lab-rpside', !!v) },
+  { id: 'labInk', section: 'lab', type: 'toggle', default: false,
+    lsKey: 'labInk', lsKind: 'bool01',
+    labelKey: 'labInk', descKey: 'labInkDesc',
+    onChange: v => setInkEnabled(v) },
 ]);
+
+// ── Рукописные пометки поверх карты (Лаборатория, js/ink.js) ─────────────────
+// Модуль сам вставляет слой в каждый новый SVG карты; отсюда — только «где мы»:
+// ключ кейса и геометрия текущего вида (одиночная / биколесо / не-натальная карта).
+function inkContext() {
+  if (!natalData || !document.body.classList.contains('home-off')) return null;
+  const t = tabs[activeTab];
+  if (!t || t.kind) return null;
+  const caseKey = currentChartId ? 'c:' + currentChartId
+    : 'n:' + [natalData.birthJD?.toFixed(5), natalData.lat, natalData.lon,
+              synastryB?.birthJD?.toFixed(5) ?? ''].join('|');
+  if (currentCaseType === 'synastry') return { caseKey, layout: 'single', natalLayer: 'syn:' + synView };
+  const m = currentMode;
+  if (currentCaseType !== 'natal' || m === 'natal') return { caseKey, layout: 'single', natalLayer: 'natal' };
+  const view = m === 'progressed' ? progView : m === 'solar' ? solarView : 'overlay';
+  const jd = currentTransitJD ?? computeJDNow();
+  return {
+    caseKey, natalLayer: 'natal',
+    layout: view === 'overlay' ? 'biwheel' : 'other',
+    momentKey: `${m}:${view}:${Math.floor(jd + 0.5)}`,
+  };
+}
+
 
 // Пробный вид «навигация под картой»: хедер со вкладками прячется (только на
 // открытом кейсе — на дашборде он остаётся точкой входа), контроллер времени
@@ -1371,7 +1399,11 @@ showProgLunarPhases = getSetting('showProgLunarPhases');
 document.body.classList.toggle('privacy-mode', getSetting('privacyMode'));
 applyLabChartNav(getSetting('labChartNav'));
 document.body.classList.toggle('lab-rpacc', getSetting('labRpAccordion'));
-document.body.classList.toggle('lab-rpside', getSetting('labRpSideTabs'));   // табы панели данных — колонкой справа   // заголовки — при первом applyRightPanelTab
+document.body.classList.toggle('lab-rpside', getSetting('labRpSideTabs'));
+initInk({ hostEl: document.getElementById('chart-block'),
+          toolbarParent: document.getElementById('v2-chart-area'),
+          getContext: inkContext, tr });
+setInkEnabled(getSetting('labInk'));   // табы панели данных — колонкой справа   // заголовки — при первом applyRightPanelTab
 
 initSettingsUI({
   tr,

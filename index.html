@@ -665,8 +665,8 @@ import { computeTransits, computeFastTransits, computeReturnPeriods,
          computeProgressedEvents, computeDirectionEvents, computeTlLayout,
          computeNatalEvents, natEvWindow, NAT_EV_TOGGLE, computeSkyBackground,
          transitOrbFactor, computeTransitIngresses, computeProgressedLife,
-         computeDirectionLife } from './js/timeline-calc.js?v=13';
-import { STRINGS } from './js/strings.js?v=27';
+         computeDirectionLife } from './js/timeline-calc.js?v=14';
+import { STRINGS } from './js/strings.js?v=28';
 import { defineSettings, getSetting, setSetting, initSettingsUI, initSettingsSync,
          syncSettingsFromUser, openSettingsModal, closeSettingsModal,
          refreshSettingsModal } from './js/settings.js?v=3';
@@ -9486,6 +9486,32 @@ function renderTimeline({ periods, jdStart, jdEnd, jdToday, jdCoreStart = null, 
         }
       }
 
+
+      // Станции транзитной планеты внутри многократного транзита: штрих поперёк
+      // полосы + R/D под ней. Разворот в орбисе — сам по себе событийная точка.
+      for (const st of (p.stations ?? [])) {
+        const xS = xOf(st.jd);
+        if (xS < x1 - 1 || xS > x2 + 1) continue;
+        const mid = barY + barH / 2;
+        svgR.appendChild(ln(xS, mid - 5, xS, mid + 5, {
+          stroke: p.asp.color, 'stroke-width': 1.6, 'stroke-linecap': 'round',
+        }));
+        svgR.appendChild(txt(xS, barY + barH + 9, p.tPlanet.glyph + st.type, {
+          'font-size': 9, fill: p.asp.color, 'text-anchor': 'middle',
+        }));
+        const hit = makeNavHit(
+          el('rect', { x: xS - 6, y: mid - 7, width: 12, height: 16, fill: 'transparent', style: 'cursor:pointer' }),
+          () => ctx.onBarClick(st.jd)
+        );
+        const stTip = `${p.tPlanet.glyph}${st.type}  ·  ${fmtDate(st.jd)}`;
+        hit.addEventListener('mouseover', () => { tooltip.textContent = stTip; tooltip.style.display = 'block'; });
+        hit.addEventListener('mousemove', e => {
+          tooltip.style.left = (e.clientX + 14) + 'px';
+          tooltip.style.top  = (e.clientY - 30) + 'px';
+        });
+        hit.addEventListener('mouseout', () => { tooltip.style.display = 'none'; });
+        svgR.appendChild(hit);
+      }
 
       {
         const isReturn = p.asp.type === 'return';

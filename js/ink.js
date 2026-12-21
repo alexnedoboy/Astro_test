@@ -256,11 +256,61 @@ function swallowNextClick() {
   setTimeout(() => window.removeEventListener('click', stop, { capture: true }), 120);
 }
 
+// ── Прокрутка пальцем на поверхности со своей прокруткой (таймлайн) ──────────
+// Safari на iPad отдаёт жест пера браузерной прокрутке и обрывает штрих
+// (pointercancel через пару пикселей). Поэтому там, где есть скролл, браузерная
+// прокрутка выключена (touch-action: none, styles.css), а палец двигает
+// прокручиваемые контейнеры сам — с инерцией, как нативно.
+let pan = null, panRaf = 0;
+function scrollerFor(el, stopAt, axis) {
+  for (let n = el; n && n !== stopAt.parentElement; n = n.parentElement) {
+    const cs = getComputedStyle(n);
+    if (axis === 'x' && /(auto|scroll)/.test(cs.overflowX) && n.scrollWidth > n.clientWidth) return n;
+    if (axis === 'y' && /(auto|scroll)/.test(cs.overflowY) && n.scrollHeight > n.clientHeight) return n;
+  }
+  return null;
+}
+function panStart(surf, e) {
+  cancelAnimationFrame(panRaf);
+  pan = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), vx: 0, vy: 0, moved: 0,
+          sx: scrollerFor(e.target, surf.host, 'x'), sy: scrollerFor(e.target, surf.host, 'y') };
+}
+function panMove(e) {
+  const now = performance.now(), dt = Math.max(now - pan.t, 1);
+  const dx = e.clientX - pan.x, dy = e.clientY - pan.y;
+  if (pan.sx) pan.sx.scrollLeft -= dx;
+  if (pan.sy) pan.sy.scrollTop -= dy;
+  pan.vx = 0.8 * (dx / dt) + 0.2 * pan.vx;
+  pan.vy = 0.8 * (dy / dt) + 0.2 * pan.vy;
+  pan.moved += Math.abs(dx) + Math.abs(dy);
+  pan.x = e.clientX; pan.y = e.clientY; pan.t = now;
+}
+function panEnd() {
+  const p = pan; pan = null;
+  if (p.moved > 8) swallowNextClick();   // протащили — это не тап по полосе
+  if (performance.now() - p.t > 80) return;   // остановили палец перед отпусканием
+  let { vx, vy } = p, last = performance.now();
+  const step = now => {
+    const dt = now - last; last = now;
+    if (p.sx) p.sx.scrollLeft -= vx * dt;
+    if (p.sy) p.sy.scrollTop -= vy * dt;
+    const k = Math.pow(0.995, dt);   // затухание
+    vx *= k; vy *= k;
+    if (Math.abs(vx) + Math.abs(vy) > 0.02) panRaf = requestAnimationFrame(step);
+  };
+  panRaf = requestAnimationFrame(step);
+}
+
 function onDown(surf, e) {
   if (!enabled) return;
   if (e.pointerType === 'touch' && performance.now() < penActiveUntil) {
     e.preventDefault(); e.stopPropagation(); return;   // ладонь
   }
+  if (surf.pan && e.pointerType === 'touch') {
+    if (!pan) panStart(surf, e);   // второй палец не перехватывает прокрутку
+    return;                        // тап пальцем проходит дальше как обычно
+  }
+  cancelAnimationFrame(panRaf);
   if (!drawsWith(e)) return;
   const svg = surf.svg(), ctx = surf.getCtx();
   if (!svg || !ctx || !svg.contains(e.target)) return;
@@ -285,6 +335,7 @@ function onDown(surf, e) {
 }
 
 function onMove(e) {
+  if (pan && e.pointerId === pan.id) { e.preventDefault(); panMove(e); return; }
   if (!drag || e.pointerId !== drag.id) return;
   e.preventDefault();
   if (e.pointerType === 'pen') penActiveUntil = performance.now() + 600;
@@ -301,6 +352,7 @@ function onMove(e) {
 }
 
 function onUp(e) {
+  if (pan && e.pointerId === pan.id) { panEnd(); return; }
   if (!drag || e.pointerId !== drag.id) return;
   e.preventDefault();
   const d = drag; drag = null;
@@ -445,8 +497,9 @@ function syncToolbar() {
 }
 
 // ── API ──────────────────────────────────────────────────────────────────────
-function attach(surf, hostEl, getContext) {
+function attach(surf, hostEl, getContext, { pan: withPan = false } = {}) {
   surf.host = hostEl; surf.getCtx = () => getContext() || null;
+  surf.pan = withPan;
   surfaces.push(surf);
   // каждая перерисовка заменяет SVG — вернуть слой в новый
   new MutationObserver(() => { if (enabled) { redrawSurface(surf); syncToolbar(); } })
@@ -474,7 +527,7 @@ function attach(surf, hostEl, getContext) {
 export function initInk({ hostEl, toolbarParent, getContext, tlHostEl, getTlContext, tr }) {
   trFn = tr || trFn;
   attach(chartSurface, hostEl, getContext);
-  if (tlHostEl && getTlContext) attach(tlSurface, tlHostEl, getTlContext);
+  if (tlHostEl && getTlContext) attach(tlSurface, tlHostEl, getTlContext, { pan: true });
   toolbar = buildToolbar();
   toolbarParent.appendChild(toolbar);
 }

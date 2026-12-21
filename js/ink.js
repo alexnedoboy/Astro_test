@@ -1,19 +1,31 @@
-// ── Рукописные пометки поверх карты (Лаборатория, настройка labInk) ──────────
-// Карандаш рисует, палец — как раньше (тапы/подсказки): отдельного режима нет.
-// Мышью рисуется, только когда инструмент «взведён» кнопкой панели (для десктопа).
+// ── Рукописные пометки поверх карты и таймлайна (Лаборатория, настройка labInk) ──
+// Карандаш рисует, палец — как раньше (тапы, подсказки, прокрутка): отдельного
+// режима нет. Мышью рисуется, только когда инструмент «взведён» кнопкой панели.
 //
-// Штрих хранится не в пикселях, а в полярных координатах viewBox карты:
-// [угол°, радиус]. Зодиак зафиксирован (0° Овна всегда на месте), поэтому угол —
-// это эклиптическая долгота с постоянным сдвигом, а viewBox (740×740) от размера
-// экрана не зависит. Слои:
-//   natal   — пометки натала в геометрии одиночной карты. В биколесе (транзиты,
-//             прогрессии, дирекции, соляр-наложение) натал ужат во внутренний круг —
-//             радиус пересчитывается кусочно-линейно (inner 0..196 → 0..128,
-//             кольцо глифов 196..260 → 128..196), кольцо знаков не трогается.
-//   moment  — штрих по внешнему кольцу биколеса или по одиночной карте не-натала
-//             (прогрессии/соляр отдельно): привязан к режиму+виду+дню момента
-//             и виден только на этот день.
-//   syn:*   — синастрия: свой слой на каждый вид (A/Б/биколесо/композит/Дэвисон).
+// Поверхности (surface) — карта и натальный таймлайн. Обе пересобирают свой SVG
+// целиком при каждой отрисовке, поэтому слой пометок вставляется заново
+// (MutationObserver на неподвижном контейнере), а штрих хранится не в пикселях,
+// а в «смысловых» координатах поверхности:
+//
+// Карта — полярные координаты viewBox [угол°, радиус]. Зодиак зафиксирован
+// (0° Овна всегда на месте), поэтому угол — эклиптическая долгота с постоянным
+// сдвигом, а viewBox (740×740) от размера экрана не зависит. Слои:
+//   natal   — пометки натала в геометрии одиночной карты. В биколесе натал ужат во
+//             внутренний круг — радиус пересчитывается кусочно-линейно (inner
+//             0..196 → 0..128, кольцо глифов 196..260 → 128..196), кольцо знаков —
+//             как есть. На одиночной не-натальной карте натальных пометок нет.
+//   moment  — штрих по внешнему кольцу биколеса или по одиночной не-натальной
+//             карте: привязан к режиму+виду+дню момента.
+//   syn:*   — синастрия: свой слой на каждый вид.
+//
+// Таймлайн — точка [JD, индекс секции, доля высоты секции]: x = дата, y = строка
+// (транзитная строка натальной планеты, её раскрытая быстрая часть, секции
+// прогрессий/дирекций/неба). Секции и масштаб даёт сам renderTimeline (svg.__ink),
+// поэтому смена масштаба, ширины окна, раскрытие строк и прокрутка штрих не сдвигают.
+// Строка скрыта — скрыт и штрих. На масштабе намного мельче того, где рисовали,
+// штрих превращается в метку-прямоугольник на его датах (кружок, нарисованный
+// на 1Y, на 10Y сжался бы в чёрточку).
+//
 // Хранение — localStorage, ключ по кейсу (прототип; синхронизации пока нет).
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -25,27 +37,28 @@ const TOOLS = {
   pencil: { w: 2.6, opacity: 1 },
   marker: { w: 15,  opacity: 0.32 },
 };
+const TL_MARK_RATIO = 0.3;   // масштаб мельче исходного в столько раз → метка вместо штриха
 
-let host = null, getCtx = null, enabled = false;
+let enabled = false;
 let tool = 'pencil', color = COLORS[0], armed = false;   // armed — мышь тоже рисует
 let visible = true;
 let cache = { key: null, strokes: [] };
 const undoStack = [];   // { key, op: 'add'|'del', strokes }
 let drag = null;        // текущий штрих
 let penActiveUntil = 0; // защита от ладони: касания пальцем во время пера игнорируются
-let toolbar = null;
+let toolbar = null, trFn = s => s;
+const surfaces = [];
 
-// ── Геометрия ────────────────────────────────────────────────────────────────
+// ── Геометрия карты ──────────────────────────────────────────────────────────
+const round1 = v => Math.round(v * 10) / 10;
 const toPolar = (x, y) => {
   const dx = x - CX, dy = y - CY;
-  return [Math.round(((Math.atan2(dy, dx) * 180 / Math.PI) + 360) % 360 * 10) / 10,
-          Math.round(Math.hypot(dx, dy) * 10) / 10];
+  return [round1(((Math.atan2(dy, dx) * 180 / Math.PI) + 360) % 360), round1(Math.hypot(dx, dy))];
 };
 const fromPolar = (a, r) => {
   const t = a * Math.PI / 180;
   return [CX + r * Math.cos(t), CY + r * Math.sin(t)];
 };
-// одиночная → биколесо (натальная часть)
 const rSingleToBw = r => r <= R_IN ? r * BW_IN / R_IN
   : r <= R_ZIN ? BW_IN + (r - R_IN) * (BW_DIV - BW_IN) / (R_ZIN - R_IN) : r;
 const rBwToSingle = r => r <= BW_IN ? r * R_IN / BW_IN
@@ -96,45 +109,132 @@ function save(key, strokes) {
     else localStorage.removeItem(LS_PREFIX + key);
   } catch {}
 }
+const surfOf = s => s.surface || 'chart';
 
-// Какие штрихи видны в текущем виде и как их радиус перевести в экран
-function visibleStrokes(ctx) {
-  // одиночная не-натальная карта (прогрессии/соляр отдельно): натала на экране нет —
-  // натальные пометки не показываем, только свои (к моменту)
-  return load(ctx.caseKey).filter(s => s.layer === ctx.natalLayer
-    ? ctx.layout !== 'other' : s.layer === 'moment' ? s.moment === ctx.momentKey : false);
+// ── Поверхность «карта» ──────────────────────────────────────────────────────
+const chartSurface = {
+  name: 'chart',
+  svg() { return this.host?.querySelector(':scope > svg') || null; },
+  visible(s, ctx) {
+    // одиночная не-натальная карта (прогрессии/соляр отдельно): натала на экране нет
+    return s.layer === ctx.natalLayer ? ctx.layout !== 'other'
+      : s.layer === 'moment' ? s.moment === ctx.momentKey : false;
+  },
+  // → массив отрезков в координатах svg
+  segments(s, ctx) {
+    const rMap = (s.layer === 'natal' && ctx.layout === 'biwheel') ? rSingleToBw : (r => r);
+    return [s.pts.map(([a, r]) => fromPolar(a, rMap(r)))];
+  },
+  encode(xy, ctx) {
+    let polar = xy.map(([x, y]) => toPolar(x, y));
+    // слой: в биколесе штрих по внешнему кольцу (транзит/прогрессия/…) — к моменту
+    let layer = ctx.natalLayer;
+    if (ctx.natalLayer === 'natal') {
+      if (ctx.layout === 'biwheel') {
+        const outer = polar.filter(([, r]) => inOuterBand(r)).length;
+        if (outer / polar.length > 0.25) layer = 'moment';
+        else polar = polar.map(([a, r]) => [a, round1(rBwToSingle(r))]);
+      } else if (ctx.layout === 'other') layer = 'moment';
+    }
+    const s = { layer, pts: polar };
+    if (layer === 'moment') s.moment = ctx.momentKey;
+    return s;
+  },
+};
+
+// ── Поверхность «таймлайн» ───────────────────────────────────────────────────
+// ctx.geom = { jdStart, ppd (px/день), secs: { key: {y, h} } }
+function tlSecAt(geom, y) {
+  for (const [k, sec] of Object.entries(geom.secs))
+    if (y >= sec.y && y < sec.y + sec.h) return k;
+  return null;
 }
-const screenR = (s, ctx) =>
-  (s.layer === 'natal' && ctx.layout === 'biwheel') ? rSingleToBw : (r => r);
+const tlSurface = {
+  name: 'tl',
+  svg() { return this.host?.querySelector('#tl-svg-right') || null; },
+  visible(s) { return true; },
+  segments(s, ctx) {
+    const g = ctx.geom, segs = [];
+    let cur = [];
+    for (const [jd, si, f] of s.pts) {
+      const sec = g.secs[s.secs[si]];
+      if (!sec) { if (cur.length) segs.push(cur); cur = []; continue; }
+      cur.push([(jd - g.jdStart) * g.ppd, sec.y + f * sec.h]);
+    }
+    if (cur.length) segs.push(cur);
+    return segs;
+  },
+  // масштаб сильно мельче исходного → прямоугольная метка на датах штриха
+  asMark(s, ctx) { return ctx.geom.ppd / (s.ppd || ctx.geom.ppd) < TL_MARK_RATIO; },
+  encode(xy, ctx) {
+    const g = ctx.geom, secs = [], pts = [];
+    for (const [x, y] of xy) {
+      const k = tlSecAt(g, y);
+      if (!k) continue;
+      let si = secs.indexOf(k);
+      if (si < 0) { secs.push(k); si = secs.length - 1; }
+      const sec = g.secs[k];
+      pts.push([Math.round((g.jdStart + x / g.ppd) * 100) / 100, si,
+                Math.round((y - sec.y) / sec.h * 1000) / 1000]);
+    }
+    if (!pts.length) return null;
+    return { surface: 'tl', layer: 'tl', ppd: Math.round(g.ppd * 1e4) / 1e4, secs, pts };
+  },
+};
 
 // ── Рендер ───────────────────────────────────────────────────────────────────
-function svgEl() { return host?.querySelector(':scope > svg') || null; }
-
-function strokeNode(s, rMap) {
+function styleStroke(p, s) {
   const t = TOOLS[s.tool] || TOOLS.pencil;
-  const xy = s.pts.map(([a, r]) => fromPolar(a, rMap(r)));
-  const p = document.createElementNS(NS, 'path');
-  p.setAttribute('d', pathD(xy));
-  p.setAttribute('fill', 'none');
   p.setAttribute('stroke', s.color);
   p.setAttribute('stroke-width', (s.w ?? t.w).toFixed(2));
   p.setAttribute('stroke-linecap', 'round');
   p.setAttribute('stroke-linejoin', 'round');
   if (t.opacity < 1) { p.setAttribute('stroke-opacity', t.opacity); p.style.mixBlendMode = 'multiply'; }
-  return p;
 }
 
-function redraw() {
-  const svg = svgEl();
+function strokeNodes(surf, s, ctx) {
+  const segs = surf.segments(s, ctx).filter(sg => sg.length);
+  if (!segs.length) return [];
+  if (surf.asMark?.(s, ctx)) {
+    const all = segs.flat();
+    const xs = all.map(p => p[0]), ys = all.map(p => p[1]);
+    let x1 = Math.min(...xs), x2 = Math.max(...xs), y1 = Math.min(...ys), y2 = Math.max(...ys);
+    if (x2 - x1 < 8) { const c = (x1 + x2) / 2; x1 = c - 4; x2 = c + 4; }
+    if (y2 - y1 < 8) { const c = (y1 + y2) / 2; y1 = c - 4; y2 = c + 4; }
+    const r = document.createElementNS(NS, 'rect');
+    Object.entries({ x: x1, y: y1, width: x2 - x1, height: y2 - y1, rx: 3,
+      fill: s.color, 'fill-opacity': 0.18, stroke: s.color, 'stroke-width': 1.5 })
+      .forEach(([k, v]) => r.setAttribute(k, v));
+    return [r];
+  }
+  return segs.map(sg => {
+    const p = document.createElementNS(NS, 'path');
+    p.setAttribute('d', pathD(sg));
+    p.setAttribute('fill', 'none');
+    styleStroke(p, s);
+    return p;
+  });
+}
+
+function visibleOn(surf, ctx) {
+  return load(ctx.caseKey).filter(s => surfOf(s) === surf.name && surf.visible(s, ctx));
+}
+
+function redrawSurface(surf) {
+  const svg = surf.svg();
   if (!svg) return;
   svg.querySelector(':scope > g.ink-layer')?.remove();
-  const ctx = enabled && visible ? getCtx?.() : null;
+  const ctx = enabled && visible ? surf.getCtx() : null;
   if (!ctx) return;
   const g = document.createElementNS(NS, 'g');
   g.setAttribute('class', 'ink-layer');
   g.setAttribute('pointer-events', 'none');
-  for (const s of visibleStrokes(ctx)) g.appendChild(strokeNode(s, screenR(s, ctx)));
+  for (const s of visibleOn(surf, ctx)) for (const n of strokeNodes(surf, s, ctx)) g.appendChild(n);
   svg.appendChild(g);
+}
+
+function redraw() {
+  for (const s of surfaces) redrawSurface(s);
   syncToolbar();
 }
 
@@ -149,29 +249,38 @@ function svgPoint(svg, e) {
 const isEraser = e => tool === 'eraser' || (e.pointerType === 'pen' && (e.buttons & 32));
 const drawsWith = e => e.pointerType === 'pen' || (e.pointerType === 'mouse' && armed && e.button === 0);
 
-function onDown(e) {
+// клик, который браузер сам досылает после штриха, не должен нажать полосу/планету
+function swallowNextClick() {
+  const stop = ev => { ev.stopPropagation(); ev.preventDefault(); };
+  window.addEventListener('click', stop, { capture: true, once: true });
+  setTimeout(() => window.removeEventListener('click', stop, { capture: true }), 120);
+}
+
+function onDown(surf, e) {
   if (!enabled) return;
   if (e.pointerType === 'touch' && performance.now() < penActiveUntil) {
     e.preventDefault(); e.stopPropagation(); return;   // ладонь
   }
   if (!drawsWith(e)) return;
-  const svg = svgEl(), ctx = getCtx?.();
-  if (!svg || !ctx) return;
+  const svg = surf.svg(), ctx = surf.getCtx();
+  if (!svg || !ctx || !svg.contains(e.target)) return;
   e.preventDefault(); e.stopPropagation();
   if (!visible) { visible = true; redraw(); }
-  try { host.setPointerCapture(e.pointerId); } catch {}
+  try { surf.host.setPointerCapture(e.pointerId); } catch {}
   const pt = svgPoint(svg, e);
   if (!pt) return;
   if (e.pointerType === 'pen') penActiveUntil = performance.now() + 600;
   if (isEraser(e)) {
-    drag = { erase: true, id: e.pointerId, ctx, removed: [] };
+    drag = { surf, erase: true, id: e.pointerId, ctx, svg, removed: [], moved: false };
     eraseAt(pt);
     return;
   }
-  const live = strokeNode({ pts: [], color, tool }, r => r);
-  drag = { id: e.pointerId, ctx, xy: [pt], pressure: [e.pressure || 0.5], node: live };
+  const live = document.createElementNS(NS, 'path');
+  live.setAttribute('fill', 'none');
+  styleStroke(live, { tool, color });
+  drag = { surf, id: e.pointerId, ctx, svg, xy: [pt], pressure: [e.pressure || 0.5], node: live };
   let g = svg.querySelector(':scope > g.ink-layer');
-  if (!g) { redraw(); g = svg.querySelector(':scope > g.ink-layer'); }
+  if (!g) { redrawSurface(surf); g = svg.querySelector(':scope > g.ink-layer'); }
   g?.appendChild(live);
 }
 
@@ -181,10 +290,8 @@ function onMove(e) {
   if (e.pointerType === 'pen') penActiveUntil = performance.now() + 600;
   const co = e.getCoalescedEvents?.();
   const evs = co?.length ? co : [e];
-  const svg = svgEl();
-  if (!svg) return;
   for (const ce of evs) {
-    const pt = svgPoint(svg, ce);
+    const pt = svgPoint(drag.svg, ce);
     if (!pt) continue;
     if (drag.erase) { eraseAt(pt); continue; }
     drag.xy.push(pt);
@@ -198,58 +305,57 @@ function onUp(e) {
   e.preventDefault();
   const d = drag; drag = null;
   if (d.erase) {
-    if (d.removed.length) undoStack.push({ key: d.ctx.caseKey, op: 'del', strokes: d.removed });
+    if (d.removed.length) { undoStack.push({ key: d.ctx.caseKey, op: 'del', strokes: d.removed }); swallowNextClick(); }
     syncToolbar();
     return;
   }
-  const ctx = d.ctx;
-  const xy = simplify(d.xy, 0.5);
-  let polar = xy.map(([x, y]) => toPolar(x, y));
-  // слой: в биколесе штрих по внешнему кольцу (транзит/прогрессия/…) — к моменту
-  let layer = ctx.natalLayer;
-  if (ctx.natalLayer === 'natal') {
-    if (ctx.layout === 'biwheel') {
-      const outer = polar.filter(([, r]) => inOuterBand(r)).length;
-      if (outer / polar.length > 0.25) layer = 'moment';
-      else polar = polar.map(([a, r]) => [a, Math.round(rBwToSingle(r) * 10) / 10]);
-    } else if (ctx.layout === 'other') layer = 'moment';
+  // касание без движения — это тап (перейти на дату, открыть подсказку), а не штрих
+  const xs = d.xy.map(p => p[0]), ys = d.xy.map(p => p[1]);
+  const m = d.svg.getScreenCTM()?.a || 1;
+  if ((Math.max(...xs) - Math.min(...xs)) * m < 5 && (Math.max(...ys) - Math.min(...ys)) * m < 5) {
+    d.node.remove();
+    return;
   }
+  swallowNextClick();
+  const enc = d.surf.encode(simplify(d.xy, 0.5), d.ctx);
+  if (!enc) { d.node.remove(); return; }
   // нажим чуть меняет толщину карандаша (весь штрих — одной толщиной)
   const avgP = d.pressure.reduce((s, v) => s + v, 0) / d.pressure.length;
   const w = tool === 'pencil' ? TOOLS.pencil.w * (0.6 + avgP * 0.9) : TOOLS[tool].w;
   const s = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-              layer, tool, color, w: Math.round(w * 100) / 100, pts: polar };
-  if (layer === 'moment') s.moment = ctx.momentKey;
-  const strokes = load(ctx.caseKey).concat(s);
-  save(ctx.caseKey, strokes);
-  undoStack.push({ key: ctx.caseKey, op: 'add', strokes: [s] });
-  redraw();
+              tool, color, w: Math.round(w * 100) / 100, ...enc };
+  save(d.ctx.caseKey, load(d.ctx.caseKey).concat(s));
+  undoStack.push({ key: d.ctx.caseKey, op: 'add', strokes: [s] });
+  redrawSurface(d.surf);
+  syncToolbar();
 }
 
 function eraseAt([x, y]) {
-  const ctx = drag.ctx;
-  const all = load(ctx.caseKey);
-  const hit = visibleStrokes(ctx).filter(s => {
-    const rMap = screenR(s, ctx), tol = 8 + (s.w || 2) / 2;
-    const xy = s.pts.map(([a, r]) => fromPolar(a, rMap(r)));
-    for (let i = 0; i < xy.length; i++) {
-      const [ax, ay] = xy[i], [bx, by] = xy[Math.min(i + 1, xy.length - 1)];
-      const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
-      const t = l2 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l2)) : 0;
-      if (Math.hypot(x - ax - t * dx, y - ay - t * dy) < tol) return true;
-    }
-    return false;
+  const { surf, ctx } = drag;
+  const hit = visibleOn(surf, ctx).filter(s => {
+    const tol = 8 + (s.w || 2) / 2;
+    return surf.segments(s, ctx).some(xy => {
+      for (let i = 0; i < xy.length; i++) {
+        const [ax, ay] = xy[i], [bx, by] = xy[Math.min(i + 1, xy.length - 1)];
+        const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+        const t = l2 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l2)) : 0;
+        if (Math.hypot(x - ax - t * dx, y - ay - t * dy) < tol) return true;
+      }
+      return false;
+    });
   });
   if (!hit.length) return;
   const ids = new Set(hit.map(s => s.id));
   drag.removed.push(...hit);
-  save(ctx.caseKey, all.filter(s => !ids.has(s.id)));
-  redraw();
+  save(ctx.caseKey, load(ctx.caseKey).filter(s => !ids.has(s.id)));
+  redrawSurface(surf);
 }
 
 // ── Панель инструментов ──────────────────────────────────────────────────────
+const anyCtx = () => { for (const s of surfaces) { const c = s.getCtx(); if (c) return c; } return null; };
+
 function undo() {
-  const ctx = getCtx?.();
+  const ctx = anyCtx();
   if (!ctx) return;
   for (let i = undoStack.length - 1; i >= 0; i--) {
     const u = undoStack[i];
@@ -265,24 +371,30 @@ function undo() {
   }
 }
 
-function clearView(confirmText) {
-  const ctx = getCtx?.();
-  if (!ctx) return;
-  const vis = visibleStrokes(ctx);
-  if (!vis.length || !confirm(confirmText)) return;
+// всё видимое сейчас: на карте (этот вид) и на таймлайне
+function visibleAll() {
+  const out = [];
+  for (const surf of surfaces) { const c = surf.getCtx(); if (c) out.push(...visibleOn(surf, c)); }
+  return out;
+}
+
+function clearVisible() {
+  const ctx = anyCtx();
+  const vis = visibleAll();
+  if (!ctx || !vis.length || !confirm(trFn('inkClearConfirm'))) return;
   const ids = new Set(vis.map(s => s.id));
   save(ctx.caseKey, load(ctx.caseKey).filter(s => !ids.has(s.id)));
   undoStack.push({ key: ctx.caseKey, op: 'del', strokes: vis });
   redraw();
 }
 
-function buildToolbar(tr) {
+function buildToolbar() {
   const bar = document.createElement('div');
   bar.id = 'ink-toolbar';
   const btn = (act, label, titleKey) => {
     const b = document.createElement('button');
     b.type = 'button'; b.dataset.ink = act; b.innerHTML = label;
-    b.title = tr(titleKey);
+    b.title = trFn(titleKey);
     return b;
   };
   bar.append(
@@ -309,7 +421,7 @@ function buildToolbar(tr) {
       color = COLORS[(COLORS.indexOf(color) + 1) % COLORS.length];
     } else if (act === 'undo') undo();
     else if (act === 'eye') { visible = !visible; redraw(); }
-    else if (act === 'clear') clearView(tr('inkClearConfirm'));
+    else if (act === 'clear') clearVisible();
     syncToolbar();
   });
   return bar;
@@ -326,28 +438,44 @@ function syncToolbar() {
   }
   toolbar.querySelector('.ink-color-dot').style.background = color;
   toolbar.querySelector('[data-ink="eye"]').classList.toggle('off', !visible);
-  const ctx = enabled ? getCtx?.() : null;
-  const has = ctx ? visibleStrokes(ctx).length > 0 : false;
-  toolbar.querySelector('[data-ink="clear"]').disabled = !has;
+  const ctx = enabled ? anyCtx() : null;
+  toolbar.querySelector('[data-ink="clear"]').disabled = !ctx || !visibleAll().length;
   toolbar.querySelector('[data-ink="undo"]').disabled =
     !ctx || !undoStack.some(u => u.key === ctx.caseKey);
 }
 
 // ── API ──────────────────────────────────────────────────────────────────────
-// hostEl — контейнер, чей единственный ребёнок-SVG пересоздаётся при каждой
-// отрисовке карты; toolbarParent — куда поставить панель; getContext() →
-// { caseKey, layout: 'single'|'biwheel'|'other', natalLayer, momentKey } | null.
-export function initInk({ hostEl, toolbarParent, getContext, tr }) {
-  host = hostEl; getCtx = getContext;
-  // каждая перерисовка карты заменяет SVG — вернуть слой в новый
-  new MutationObserver(() => { if (enabled) redraw(); }).observe(host, { childList: true });
-  host.addEventListener('pointerdown', onDown, { capture: true });
-  host.addEventListener('pointermove', onMove, { capture: true });
-  host.addEventListener('pointerup', onUp, { capture: true });
-  host.addEventListener('pointercancel', onUp, { capture: true });
+function attach(surf, hostEl, getContext) {
+  surf.host = hostEl; surf.getCtx = () => getContext() || null;
+  surfaces.push(surf);
+  // каждая перерисовка заменяет SVG — вернуть слой в новый
+  new MutationObserver(() => { if (enabled) { redrawSurface(surf); syncToolbar(); } })
+    .observe(hostEl, { childList: true });
+  hostEl.addEventListener('pointerdown', e => onDown(surf, e), { capture: true });
+  hostEl.addEventListener('pointermove', onMove, { capture: true });
+  hostEl.addEventListener('pointerup', onUp, { capture: true });
+  hostEl.addEventListener('pointercancel', onUp, { capture: true });
+  // iPad Safari: перо по умолчанию прокручивает страницу — гасим только касания
+  // стилуса (touchType 'stylus'), палец прокручивает как прежде
+  hostEl.addEventListener('touchstart', e => {
+    if (enabled && [...e.changedTouches].some(t => t.touchType === 'stylus')) e.preventDefault();
+  }, { passive: false, capture: true });
+  hostEl.addEventListener('touchmove', e => {
+    if (enabled && drag && [...e.changedTouches].some(t => t.touchType === 'stylus')) e.preventDefault();
+  }, { passive: false, capture: true });
   // долгое касание пером не должно открывать меню/лупу
-  host.addEventListener('contextmenu', e => { if (enabled && performance.now() < penActiveUntil) e.preventDefault(); });
-  toolbar = buildToolbar(tr);
+  hostEl.addEventListener('contextmenu', e => { if (enabled && performance.now() < penActiveUntil) e.preventDefault(); });
+}
+
+// chartHost — контейнер, чей единственный ребёнок-SVG пересоздаётся при каждой
+// отрисовке карты; getContext() → { caseKey, layout: 'single'|'biwheel'|'other',
+// natalLayer, momentKey } | null. tlHost — контейнер таймлайна (#tl-svg-right
+// внутри), getTlContext() → { caseKey, geom } | null.
+export function initInk({ hostEl, toolbarParent, getContext, tlHostEl, getTlContext, tr }) {
+  trFn = tr || trFn;
+  attach(chartSurface, hostEl, getContext);
+  if (tlHostEl && getTlContext) attach(tlSurface, tlHostEl, getTlContext);
+  toolbar = buildToolbar();
   toolbarParent.appendChild(toolbar);
 }
 
@@ -355,7 +483,7 @@ export function setInkEnabled(v) {
   enabled = !!v;
   document.body.classList.toggle('lab-ink', enabled);
   if (!enabled) { armed = false; drag = null; }
-  redraw();   // выключено — redraw только снимет слой
+  redraw();   // выключено — redraw только снимет слои
 }
 
 export const refreshInk = () => { if (enabled) redraw(); };

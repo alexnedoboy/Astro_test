@@ -674,7 +674,7 @@ import { initCommands, defineCommands, listCommands, runCommand,
          commandSchemas } from './js/commands.js?v=1';
 import { AI_PROVIDERS, askModel, aiConfigured, getAiKey, setAiKey, listModels,
          getAiProvider, setAiProvider, getAiModel, setAiModel } from './js/ai.js?v=4';
-import { initInk, setInkEnabled } from './js/ink.js?v=2';
+import { initInk, setInkEnabled } from './js/ink.js?v=3';
 import { HOUSE_SYSTEMS, MAJOR_ASPECTS, PLANETS, SIGNS, SIGN_NAMES, ROMAN, ANGULAR, COLORS, SIGN_ELEM_COLORS, ANGULAR_COLORS, ASPECTS, getNatalOrb, SIGN_RULERS, getHouseRulerPlanets, CHART, W, H, CX, CY, VB_CROP, VIEWBOX, R_RING, RING_W, R_ZOD_OUT, R_ZOD_IN, R_INNER, R_PLANET, R_LABEL, R_BW_INNER, R_DIVIDER, R_T_PLANET, R_N_PLANET, SLOW_IDS, FAST_IDS, TL_ANGLE_ID, FORTUNE_ID, SPIRIT_ID, LOT_IDS, getTransitOrb, T_ASPECTS, D_ASPECTS, TL } from './js/constants.js?v=8';
 
 // ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -1317,6 +1317,36 @@ function inkContext() {
   };
 }
 
+// Таймлайн: секции по y — строка натальной планеты (медленная часть и раскрытая
+// быстрая отдельно), секции прогрессий / лунной полосы / дирекций / неба, шапка.
+function inkTlGeom({ jdStart, ppd, rows, HDR_H, PROG_SECTION_H, PROG_MOON_H, moonBandY,
+                     DIR_TICK_H, SKY_Y, SKY_H }) {
+  const secs = { hdr: { y: 0, h: HDR_H } };
+  if (PROG_SECTION_H > 0) {
+    const progH = PROG_MOON_H > 0 ? moonBandY - HDR_H : PROG_SECTION_H;
+    if (progH > 0) secs.prog = { y: HDR_H, h: progH };
+    if (PROG_MOON_H > 0) secs.progMoon = { y: moonBandY, h: PROG_MOON_H };
+  }
+  if (DIR_TICK_H > 0) secs.dir = { y: HDR_H + PROG_SECTION_H, h: DIR_TICK_H };
+  if (SKY_H > 0) secs.sky = { y: SKY_Y, h: SKY_H };
+  for (const r of rows) {
+    const id = r.pl.id;
+    if (r.isExpanded && r.fastH > 0) {
+      secs['row:' + id]  = { y: r.y, h: r.slowH };
+      secs['fast:' + id] = { y: r.y + r.slowH, h: r.h - r.slowH };
+    } else secs['row:' + id] = { y: r.y, h: r.h };
+  }
+  return { jdStart, ppd, secs, caseKey: inkContext()?.caseKey ?? null };
+}
+
+function inkTlContext() {
+  if (currentCaseType !== 'natal') return null;
+  const geom = document.getElementById('tl-svg-right')?.__ink;
+  const caseKey = inkContext()?.caseKey;
+  if (!geom || !caseKey || geom.caseKey !== caseKey) return null;   // таймлайн ещё от прошлого кейса
+  return { caseKey, geom };
+}
+
 
 // Пробный вид «навигация под картой»: хедер со вкладками прячется (только на
 // открытом кейсе — на дашборде он остаётся точкой входа), контроллер времени
@@ -1402,7 +1432,9 @@ document.body.classList.toggle('lab-rpacc', getSetting('labRpAccordion'));
 document.body.classList.toggle('lab-rpside', getSetting('labRpSideTabs'));
 initInk({ hostEl: document.getElementById('chart-block'),
           toolbarParent: document.getElementById('v2-chart-area'),
-          getContext: inkContext, tr });
+          getContext: inkContext,
+          tlHostEl: document.getElementById('right-timeline-content'),
+          getTlContext: inkTlContext, tr });
 setInkEnabled(getSetting('labInk'));   // табы панели данных — колонкой справа   // заголовки — при первом applyRightPanelTab
 
 initSettingsUI({
@@ -9086,6 +9118,10 @@ function renderTimeline({ periods, jdStart, jdEnd, jdToday, jdCoreStart = null, 
 
   // ── Right SVG (scrollable bars + grid) ──────────────────────────────────────
   const svgR = el('svg', { id: 'tl-svg-right', width: BARS_W, height: TL_H, style: 'display:block' });
+  // Геометрия для рукописных пометок (js/ink.js): дата ↔ x и секции ↔ y. Только у
+  // натального таймлайна — у неба и элекции свой контекст и пометок пока нет.
+  if (!tlCtx) svgR.__ink = inkTlGeom({ jdStart, ppd: PX_PER_DAY, rows, HDR_H, PROG_SECTION_H,
+    PROG_MOON_H, moonBandY, DIR_TICK_H, SKY_Y, SKY_H });
 
   svgR.appendChild(el('rect', { x:0, y:0, width:BARS_W, height:TL_H, fill:'#fff' }));
   rows.forEach((r, i) => {

@@ -411,12 +411,10 @@ function computeTransits(natalPlanets, jdWindowStart, jdWindowEnd, angleTargets 
           if (wasDecreasing && curMinDay >= 0)
             localMinima.push({ day: curMinDay, diff: curMinDiff });
           const exactJDs = refineExactAspects(localMinima, id, na.longitude, asp.angle, jdStart, flags);
-          // Станции R/D внутри многократного транзита (≥2 точных касаний): разворот
-          // транзитной планеты в орбисе — сам по себе событийная точка. Берём весь период,
-          // не только промежутки между точностями: разворот после последнего касания,
-          // ещё в орбисе, тоже значим.
-          const stations = exactJDs.length > 1
-            ? stationsBetween(lons, jdStart + pStart - 1, jdStart + endIdx + 1) : [];
+          // Станции R/D внутри периода орбиса: разворот транзитной планеты в орбисе —
+          // признак многократного транзита и сам по себе событийная точка. Число точных
+          // касаний не проверяем: часть их часто лежит за краем окна таймлайна.
+          const stations = stationsBetween(lons, jdStart + pStart - 1, jdStart + endIdx + 1);
           // Несостоявшийся аспект: медленная планета развернулась (станция) в пределах
           // NEAR_MISS_ORB, не дойдя до точности. Минимум у края окна не считается —
           // там точность может быть просто за окном.

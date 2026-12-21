@@ -99,8 +99,10 @@ function save(key, strokes) {
 
 // Какие штрихи видны в текущем виде и как их радиус перевести в экран
 function visibleStrokes(ctx) {
+  // одиночная не-натальная карта (прогрессии/соляр отдельно): натала на экране нет —
+  // натальные пометки не показываем, только свои (к моменту)
   return load(ctx.caseKey).filter(s => s.layer === ctx.natalLayer
-    ? true : s.layer === 'moment' ? s.moment === ctx.momentKey : false);
+    ? ctx.layout !== 'other' : s.layer === 'moment' ? s.moment === ctx.momentKey : false);
 }
 const screenR = (s, ctx) =>
   (s.layer === 'natal' && ctx.layout === 'biwheel') ? rSingleToBw : (r => r);
